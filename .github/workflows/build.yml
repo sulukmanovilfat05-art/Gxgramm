@@ -1,0 +1,78 @@
+name: Build Galaxy Gram
+
+on:
+  workflow_dispatch:
+    inputs:
+      application_id:
+        description: "applicationId (как в Firebase)"
+        required: true
+        default: "com.yourname.galaxygram"
+      gradle_task:
+        description: "Gradle-задача"
+        required: true
+        default: ":TMessagesProj_AppStandalone:assembleRelease"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: src
+        shell: bash
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Download Telegram source
+        working-directory: .
+        run: git clone --depth 1 https://github.com/DrKLO/Telegram.git src
+
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Insert API keys
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          F=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          test -f "$F"
+          sed -i -E "s/(APP_ID = )[0-9]+/\1${TG_API_ID}/" "$F"
+          sed -i -E "s/(APP_HASH = \")[^\"]*(\")/\1${TG_API_HASH}\2/" "$F"
+          grep -nE "APP_ID|APP_HASH" "$F" | sed -E 's/"[0-9a-fA-F]{32}"/"***"/'
+
+      - name: Change applicationId
+        env:
+          NEW_ID: ${{ inputs.application_id }}
+        run: |
+          find . \( -name build.gradle -o -name build.gradle.kts \) -exec \
+            sed -i -E "s/(applicationId[ =(]*\")[^\"]+(\")/\1${NEW_ID}\2/" {} +
+          grep -rn "applicationId" --include=build.gradle --include=build.gradle.kts . || true
+
+      - name: Add google-services.json
+        env:
+          GS_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          for d in TMessagesProj TMessagesProj_App TMessagesProj_AppStandalone; do
+            if [ -d "$d" ]; then printf '%s' "$GS_JSON" > "$d/google-services.json"; fi
+          done
+
+      - name: Build
+        env:
+          TASK: ${{ inputs.gradle_task }}
+        run: |
+          chmod +x gradlew
+          ./gradlew "$TASK" --stacktrace
+
+      - name: List build tasks (only if build failed)
+        if: failure()
+        run: ./gradlew tasks --all | grep -i assemble | head -60 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GalaxyGram-apk
+          path: "src/**/build/outputs/apk/**/*.apk"
+          if-no-files-found: error
